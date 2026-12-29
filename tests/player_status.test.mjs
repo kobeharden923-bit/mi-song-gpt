@@ -35,6 +35,7 @@ for (const stored of [{}, { conversation_poll_interval: 1 }, { conversation_poll
     const { ConfigManager } = loadSource('../src/config/manager.ts', {
       '../memory/types': loadSource('../src/memory/types.ts', {}),
       '../voicecmd/defaults': loadSource('../src/voicecmd/defaults.ts', {}),
+      '../voicecmd/ai_prompt': loadSource('../src/voicecmd/ai_prompt.ts', {}),
     });
     globalThis.songloft = { storage: { get: async () => JSON.stringify(stored) } };
     try {

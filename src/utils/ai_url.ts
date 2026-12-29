@@ -54,3 +54,18 @@ export function aiResponsesUrl(apiUrl: string): string {
 export function maskUrl(raw: string): string {
   return String(raw || '').split(/[?#]/)[0];
 }
+
+/** 判断是否为局域网 / 回环地址，用于对本地模型服务发送兼容参数。 */
+export function isLocalPrivateEndpoint(url: string): boolean {
+  const m = String(url || '').match(/^https?:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^/:?#]+)/i);
+  if (!m) return false;
+  const host = m[1].replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host === '::1' || host === 'host.docker.internal' || host.endsWith('.local')) {
+    return true;
+  }
+  const ip = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ip) return false;
+  const a = Number(ip[1]);
+  const b = Number(ip[2]);
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}

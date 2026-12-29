@@ -54,6 +54,12 @@ function selectModel(value: string) {
   state.config.ai_config.model = value;
   void saveConnection().catch(() => { });
 }
+function restoreDefaultPrompt() {
+  const defaultPrompt = state.config.ai_default_prompt || '';
+  if (!defaultPrompt) return;
+  state.config.ai_config.system_prompt = defaultPrompt;
+  void saveConnection().catch(() => { });
+}
 async function refreshModels(silent = false) {
   const version = ++requestVersion, identity = signature();
   const current = () => alive && version === requestVersion && identity === signature();
@@ -83,8 +89,8 @@ async function testAnalysis() {
   if (testBusy.value || !testQuery.value.trim()) return;
   testBusy.value = true; testResult.value = '';
   const question = testQuery.value.trim();
-  const identity = JSON.stringify([signature(), state.config.ai_config.model, state.config.ai_config.timeout]);
-  const current = () => alive && testQuery.value.trim() === question && identity === JSON.stringify([signature(), state.config.ai_config.model, state.config.ai_config.timeout]);
+  const identity = JSON.stringify([signature(), state.config.ai_config.model, state.config.ai_config.timeout, state.config.ai_config.system_prompt || '']);
+  const current = () => alive && testQuery.value.trim() === question && identity === JSON.stringify([signature(), state.config.ai_config.model, state.config.ai_config.timeout, state.config.ai_config.system_prompt || '']);
   try {
     await saveConnection();
     if (!current()) return;
@@ -122,8 +128,34 @@ onUnmounted(() => { alive = false; requestVersion++; });
       </div>
       <div class="field"><label class="field-label">超时（秒）</label><SlInput :model-value="String(state.config.ai_config.timeout || 6)" type="number" aria-label="AI 口令分析超时" @update:model-value="state.config.ai_config.timeout = Math.max(1, Math.min(30, Number($event) || 6))" @change="saveConnection().catch(() => {})" /></div>
     </div>
+    <div class="field">
+      <label class="field-label">意图判定提示词</label>
+      <textarea
+        class="sl-input prompt-textarea"
+        :value="state.config.ai_config.system_prompt ?? ''"
+        aria-label="意图判定提示词"
+        placeholder="留空使用默认提示词"
+        @input="state.config.ai_config.system_prompt = ($event.target as HTMLTextAreaElement).value"
+        @change="saveConnection().catch(() => { })"
+      ></textarea>
+      <div class="field-actions" style="margin-top:8px">
+        <SlButton label="恢复默认" variant="outlined" icon="restart_alt" @click="restoreDefaultPrompt" />
+      </div>
+      <p class="field-help">仅在固定口令、记忆、搜索规则未命中时调用 AI。模型必须返回固定 JSON：{"action":"...","params":{...},"confidence":"high|medium|low"}；修改后保存即可生效。</p>
+    </div>
     <div class="status-chips"><span class="chip" :class="{ 'chip-success': connectionState === 'ok', 'chip-warning': connectionState === 'error' }">{{ connectionText }}</span></div>
     <div v-if="modelError" class="field-help" style="color:#ef5350;">{{ modelError }}</div>
     <div class="command-test-panel command-test-panel-inset"><strong>AI 分析测试</strong><div class="inline-fields"><SlInput v-model="testQuery" aria-label="AI 分析测试问题" placeholder="输入自然语言口令" @submit="testAnalysis" /><SlButton label="测试分析" variant="outlined" icon="science" :disabled="testBusy || !testQuery.trim()" @click="testAnalysis" /></div><pre v-if="testResult" class="result-pre">{{ testResult }}</pre></div>
   </div>
 </template>
+<style scoped>
+.prompt-textarea {
+  height: auto;
+  min-height: 180px;
+  padding: 10px 12px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+</style>

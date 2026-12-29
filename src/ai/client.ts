@@ -1,5 +1,5 @@
 import type { AIConfig } from '../types';
-import { aiChatCompletionsUrl } from '../utils/ai_url';
+import { aiChatCompletionsUrl, isLocalPrivateEndpoint } from '../utils/ai_url';
 import { requestAI } from '../utils/ai_request';
 export interface AIMessage {
   role: 'system' | 'user' | 'assistant';
@@ -70,9 +70,20 @@ export class AIClient {
       }
       queue.push({
         scope, current, resolve: v => resolve(v as string), reject, run: async () => {
-          const value = await requestAI(aiChatCompletionsUrl(config.api_url), {
+          const endpoint = aiChatCompletionsUrl(config.api_url);
+          const body: Record<string, unknown> = {
+            model: config.model,
+            stream: false,
+            messages,
+            max_tokens: kind === 'chat' ? 2048 : 1200,
+          };
+          if (kind === 'chat') {
+            body.temperature = 0.7;
+            if (isLocalPrivateEndpoint(endpoint)) body.enable_thinking = false;
+          }
+          const value = await requestAI(endpoint, {
             method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.api_key}` },
-            body: JSON.stringify({ model: config.model, stream: false, messages, max_tokens: kind === 'chat' ? 2048 : 1200 }),
+            body: JSON.stringify(body),
           }, config.timeout, { kind, model: config.model }, async (response) => {
             if (!response.ok)
               throw new Error(`AI API error: ${response.status}`);

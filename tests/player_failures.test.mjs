@@ -1487,6 +1487,7 @@ const { registerConfigHandlers } = loadSource('../src/handlers/config.ts', {
   '@songloft/plugin-sdk': { jsonResponse: (value, status = 200) => ({ ...value, status }) },
   '../config/manager': {}, '../conversation/monitor': {}, '../schedule/scheduler': {},
   '../voicecmd/engine': {}, '../memory': { normalizeMemoryMaxRecords: Number },
+  '../voicecmd/ai_prompt': { DEFAULT_AI_SYSTEM_PROMPT: '' },
   '../utils/http': {}, '../utils/debug': {}, '../mina/constants': { DEFAULT_MUSIC_API_MODELS: [] },
 });
 

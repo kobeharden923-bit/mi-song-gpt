@@ -8,7 +8,7 @@ const flush = async () => {
 };
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 function harness(options = {}) {
-  const state = { config: { voice_command_enabled: false, ai_config: { enabled: false, api_url: 'https://old.test/v1', api_key: 'test-only', model: 'old', timeout: 6 } } };
+  const state = { config: { voice_command_enabled: false, ai_default_prompt: '默认意图提示词', ai_config: { enabled: false, api_url: 'https://old.test/v1', api_key: 'test-only', model: 'old', timeout: 6, system_prompt: '自定义提示词' } } };
   const calls = [], notifications = [], watchers = [];
   let mounted, unmounted;
   const source = fs.readFileSync(new URL('../src/views/settings/AIModelSettings.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/\r\n/g, '\n').replace(/^import .*;\n/gm, '');
@@ -20,7 +20,7 @@ function harness(options = {}) {
     get: options.get || (async (path) => { calls.push(['get', path]); return { models: [{ id: 'old' }, { id: 'new' }] }; }),
     post: options.post || (async (path, body) => { calls.push(['post', path, body]); return { action: 'play_song', confidence: 'high' }; }),
   };
-  const js = ts.transpileModule(source + '\nreturn {applyPreset, selectModel, refreshModels, enableAnalysis, testAnalysis, selectedPreset, customModel, models, loading, modelError, connectionState, testQuery, testResult, testBusy};', { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText;
+  const js = ts.transpileModule(source + '\nreturn {applyPreset, selectModel, refreshModels, enableAnalysis, testAnalysis, restoreDefaultPrompt, selectedPreset, customModel, models, loading, modelError, connectionState, testQuery, testResult, testBusy};', { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText;
   const page = new Function(...Object.keys(env), js)(...Object.values(env));
   return { ...page, state, calls, notifications, watchers, mount: () => mounted(), unmount: () => unmounted() };
 }
@@ -168,4 +168,12 @@ test('unmount during connection save prevents a subsequent analysis network requ
   await pending;
   assert.equal(posts, 0);
   assert.equal(h.testResult.value, '');
+});
+
+test('restore default prompt resets the intent prompt and saves configuration', async () => {
+  const h = harness();
+  h.restoreDefaultPrompt();
+  await flush();
+  assert.equal(h.state.config.ai_config.system_prompt, '默认意图提示词');
+  assert.equal(h.calls[0][1].ai_config.system_prompt, '默认意图提示词');
 });

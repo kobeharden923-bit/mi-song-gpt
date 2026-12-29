@@ -21,9 +21,11 @@ function loadSource(path, dependencies) {
 
 const aiUrl = loadSource('../src/utils/ai_url.ts', {});
 const aiRequest = loadSource('../src/utils/ai_request.ts', {});
+const aiPrompt = loadSource('../src/voicecmd/ai_prompt.ts', {});
 const { AIAnalyzer } = loadSource('../src/voicecmd/ai_analyzer.ts', {
   '../utils/ai_url': aiUrl,
   '../utils/ai_request': aiRequest,
+  './ai_prompt': aiPrompt,
 });
 
 // Global songloft stub for logging in tests
@@ -97,9 +99,6 @@ for (const model of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-2025-08-07', 'g
       if (Object.hasOwn(body, 'max_tokens')) {
         return Response.json({ error: { message: "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead." } }, { status: 400 });
       }
-      if (Object.hasOwn(body, 'temperature')) {
-        return Response.json({ error: { message: "Unsupported parameter: 'temperature'" } }, { status: 400 });
-      }
       return successResponse();
     });
 
@@ -113,8 +112,8 @@ for (const model of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-2025-08-07', 'g
     assert.equal(body.model, model);
     assert.equal(Object.hasOwn(body, 'max_completion_tokens'), false);
     assert.equal(Object.hasOwn(body, 'max_tokens'), false);
-    assert.equal(Object.hasOwn(body, 'temperature'), false);
-    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.equal(body.temperature, 0);
+    assert.deepEqual(body.response_format, aiPrompt.AI_RESPONSE_FORMAT);
     assert.equal(body.messages[1].content, '用户指令：继续播放');
     assert.equal(Object.hasOwn(body, 'extra_body'), false);
     assert.equal(Object.hasOwn(body, 'enable_thinking'), false);
@@ -136,7 +135,7 @@ for (const [model, api_url] of [
     });
     assert.deepEqual(await analyzer.analyze('继续播放', { ...config, model, api_url }), analysis);
     assert.equal(Object.hasOwn(body, 'max_tokens'), false);
-    assert.equal(Object.hasOwn(body, 'temperature'), false);
+    assert.equal(body.temperature, 0);
     assert.equal(Object.hasOwn(body, 'max_completion_tokens'), false);
     assert.equal(Object.hasOwn(body, 'enable_thinking'), false);
     if (api_url === 'https://api.siliconflow.cn/v1') {
@@ -146,6 +145,22 @@ for (const [model, api_url] of [
     }
   });
 }
+
+test('local/private intent endpoint disables thinking with temperature 0 and no max_tokens', async t => {
+  let body;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    body = JSON.parse(options.body);
+    return successResponse();
+  });
+  assert.deepEqual(await analyzer.strictAnalyze('继续播放', {
+    ...config,
+    api_url: 'http://192.168.1.188:11234/v1',
+  }), analysis);
+  assert.equal(body.temperature, 0);
+  assert.equal(body.enable_thinking, false);
+  assert.equal(Object.hasOwn(body, 'max_tokens'), false);
+  assert.deepEqual(body.response_format, aiPrompt.AI_RESPONSE_FORMAT);
+});
 
 for (const status of [400, 401, 429, 500]) {
   test(`HTTP ${status}: strict mode reports the error and silent mode returns null`, async t => {
@@ -237,6 +252,30 @@ for (const [model, api_url] of [
     assert.deepEqual(await analyzer.strictAnalyze('继续播放', { ...config, api_url, model }), analysis);
   });
 }
+
+test('invalid JSON output is retried once with a correction message', async t => {
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    if (bodies.length === 1) {
+      return Response.json({ choices: [{ message: { content: '{"action":"play_song","params":{},"confidence":"high"}' }, finish_reason: 'stop' }] });
+    }
+    return successResponse();
+  });
+  assert.deepEqual(await analyzer.strictAnalyze('继续播放', config), analysis);
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0].response_format, aiPrompt.AI_RESPONSE_FORMAT);
+  assert.equal(bodies[0].messages.length, 2);
+  assert.equal(bodies[1].messages.length, 3);
+  assert.match(bodies[1].messages[2].content, /未通过格式校验/);
+});
+
+test('network errors are not retried', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; throw new Error('network unavailable'); });
+  await assert.rejects(analyzer.strictAnalyze('继续播放', config), /network unavailable/);
+  assert.equal(calls, 1);
+});
 
 test('analysis diagnostics include timing, status and usage without request or response text', async t => {
   const logs = [];

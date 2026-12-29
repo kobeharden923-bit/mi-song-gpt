@@ -298,6 +298,7 @@ export interface AIConfig {
   api_key: string;
   model: string;
   timeout: number;         // 秒数，默认 6
+  system_prompt?: string;  // 意图判定提示词（留空使用默认提示词）
 }
 
 /**

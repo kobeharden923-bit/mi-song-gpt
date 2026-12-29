@@ -4,6 +4,7 @@
 import { jsonResponse } from '@songloft/plugin-sdk';
 import type { Router, HTTPRequest } from '@songloft/plugin-sdk';
 import { ConfigManager } from '../config/manager';
+import { DEFAULT_AI_SYSTEM_PROMPT } from '../voicecmd/ai_prompt';
 import { ConversationMonitor } from '../conversation/monitor';
 import { Scheduler } from '../schedule/scheduler';
 import { VoiceEngine } from '../voicecmd/engine';
@@ -123,6 +124,7 @@ export function registerConfigHandlers(
           server_host_status: getServerHostStatus(config.server_host),
           suggested_addresses: suggestedAddresses,
           ai_config: aiConfig,
+          ai_default_prompt: DEFAULT_AI_SYSTEM_PROMPT,
           qa_config: qaConfig,
           default_cover_id: config.default_cover_id,
           touchscreen_lyrics_enabled: !!config.touchscreen_lyrics_enabled,
@@ -372,6 +374,9 @@ export function registerConfigHandlers(
         }
         if (typeof newAI.timeout === 'number') {
           aiConfig.timeout = newAI.timeout;
+        }
+        if (typeof newAI.system_prompt === 'string') {
+          aiConfig.system_prompt = newAI.system_prompt.trim() ? newAI.system_prompt : DEFAULT_AI_SYSTEM_PROMPT;
         }
         await configManager.saveAIConfig(aiConfig);
       }

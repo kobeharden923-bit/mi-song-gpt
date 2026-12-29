@@ -13,6 +13,7 @@ export interface AIConfig {
   api_key?: string;
   model?: string;
   timeout?: number;
+  system_prompt?: string;
 }
 
 /** 问答接管配置（mi-song-gpt）：语义判定用 ai_config（小模型），问答用 qa_config（强模型+联网） */
@@ -76,6 +77,7 @@ export interface MiotConfig {
   default_cover_id: string | number;
   touchscreen_lyrics_enabled: boolean;
   ai_config: AIConfig;
+  ai_default_prompt?: string;
   qa_config: QAConfig;
 }
 

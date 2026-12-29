@@ -4,8 +4,9 @@
 /// <reference types="@songloft/plugin-sdk" />
 
 import type { AIConfig, AIAnalysisResult } from '../types';
-import { aiChatCompletionsUrl } from '../utils/ai_url';
+import { aiChatCompletionsUrl, isLocalPrivateEndpoint } from '../utils/ai_url';
 import { requestAI } from '../utils/ai_request';
+import { AI_ANALYSIS_JSON_SCHEMA, AI_RESPONSE_FORMAT, DEFAULT_AI_SYSTEM_PROMPT } from './ai_prompt';
 
 /** 仅百炼官方端点的已知混合思考模型使用非标准参数，避免影响其它兼容接口。 */
 function canDisableDashScopeThinking(endpoint: string, model: string): boolean {
@@ -20,46 +21,74 @@ function canDisableDashScopeThinking(endpoint: string, model: string): boolean {
   return isDashScope && (hybridModel || legacySupported || hybridMaxModels.includes(model.toLowerCase()));
 }
 
-/** AI System Prompt */
-const AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信息，只返回JSON：{"action":"...","params":{...},"confidence":"high|medium|low"}
+const MAX_AI_ATTEMPTS = 2; // 首次请求 + 最多 1 次校验失败重试
+const ALLOWED_ACTIONS = new Set<string>([...AI_ANALYSIS_JSON_SCHEMA.properties.action.enum]);
+const ALLOWED_CONFIDENCE = new Set<string>([...AI_ANALYSIS_JSON_SCHEMA.properties.confidence.enum]);
+const ALLOWED_PLAY_MODES = new Set(['order', 'random', 'single', 'loop', 'singlePlay']);
 
-行为和参数（只允许使用以下参数，不要自定义新字段）：
-- play_song: name(歌曲名), artist(歌手名)
-- play_artist: artist(歌手名)
-- play_playlist: playlist(歌单名)
-- play_index: index(整数,从1起,跳到当前歌单的第N首)
-- set_play_mode: mode=order|random|single|loop|singlePlay(播放模式，singlePlay 表示当前歌曲播完停止)
-- favorite: action=add|remove(收藏/取消收藏当前歌曲)
-- sleep_timer: duration(分钟数,整数)或songs_count(曲目数,整数)，两者只填一个。定时停止播放。
-- cancel_sleep_timer: 取消定时停止
-- query_sleep_timer: 查询定时剩余时间
-- resume: 继续/恢复播放
-- next/previous/stop/unknown
-- qa: 与音乐完全无关的指令（知识问答/聊天/天气/时间/讲笑话/控制家电等）。插件会转交问答接管流程处理
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
 
-规则：
-1. "XX的YY"中XX是歌手名则artist=XX,name=YY，否则整句为歌名（如"你的答案"→name）
-2. 多歌手用逗号分隔。如"林俊杰、金莎的被风吹过的夏天"→name="被风吹过的夏天",artist="林俊杰,金莎"
-3. 翻唱以演唱者（翻唱者）为artist，原唱忽略。如"陈奕迅翻唱周杰伦的淘汰"→name="淘汰",artist="陈奕迅"
-4. "来一首"等同于"播放"，划入play_song
-5. 明确high模糊low其余medium
-6. "播放XX的歌/歌曲/音乐"或"来几首XX"中，name为泛称（歌/歌曲/音乐/曲/曲子）或无name时→action=play_artist,artist=XX。name为具体歌名时仍为play_song
-7. 不能明确归入上述音乐操作的指令一律返回qa，params留空，不要猜测
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
 
-示例：
-周杰伦的晴天→{"action":"play_song","params":{"name":"晴天","artist":"周杰伦"},"confidence":"high"}
-播放周杰伦的歌→{"action":"play_artist","params":{"artist":"周杰伦"},"confidence":"high"}
-播放我的歌单→{"action":"play_playlist","params":{"playlist":"我的歌单"},"confidence":"high"}
-随机播放→{"action":"set_play_mode","params":{"mode":"random"},"confidence":"high"}
-收藏这首歌→{"action":"favorite","params":{"action":"add"},"confidence":"high"}
-半小时后停止播放→{"action":"sleep_timer","params":{"duration":30},"confidence":"high"}
-再听3首就停→{"action":"sleep_timer","params":{"songs_count":3},"confidence":"high"}
-取消定时→{"action":"cancel_sleep_timer","params":{},"confidence":"high"}
-继续播放→{"action":"resume","params":{},"confidence":"high"}
-播放第300首→{"action":"play_index","params":{"index":300},"confidence":"high"}
-今天天气怎么样→{"action":"qa","params":{},"confidence":"high"}
-地球为什么是圆的→{"action":"qa","params":{},"confidence":"high"}
-打开客厅的灯→{"action":"qa","params":{},"confidence":"high"}`;
+function normalizeParams(value: unknown): AIAnalysisResult['params'] {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('AI response params must be an object');
+  }
+  return value as AIAnalysisResult['params'];
+}
+
+/** 客户端按 JSON Schema 语义做基础校验；不通过时由 callAI 重试一次。 */
+function validateAnalysisResult(result: AIAnalysisResult): void {
+  if (!ALLOWED_ACTIONS.has(result.action)) {
+    throw new Error(`Invalid AI action: ${String(result.action)}`);
+  }
+  if (!ALLOWED_CONFIDENCE.has(result.confidence)) {
+    throw new Error(`Invalid AI confidence: ${String(result.confidence)}`);
+  }
+  const p = result.params || {};
+  const fail = (message: string): never => {
+    throw new Error(`Invalid AI params for ${result.action}: ${message}`);
+  };
+  switch (result.action) {
+    case 'play_song':
+      if (!isNonEmptyString(p.name) && !isNonEmptyString(p.artist)) fail('name or artist is required');
+      if (p.name !== undefined && typeof p.name !== 'string') fail('name must be a string');
+      if (p.artist !== undefined && typeof p.artist !== 'string') fail('artist must be a string');
+      break;
+    case 'play_artist':
+      if (!isNonEmptyString(p.artist)) fail('artist is required');
+      break;
+    case 'play_playlist':
+      if (!isNonEmptyString(p.playlist)) fail('playlist is required');
+      break;
+    case 'play_index':
+      if (!isPositiveInteger(p.index)) fail('index must be a positive integer');
+      break;
+    case 'set_play_mode':
+      if (!ALLOWED_PLAY_MODES.has(String(p.mode))) {
+        fail('mode must be one of order|random|single|loop|singlePlay');
+      }
+      break;
+    case 'favorite':
+      if (p.action !== 'add' && p.action !== 'remove') fail('action must be add or remove');
+      break;
+    case 'sleep_timer': {
+      const hasDuration = p.duration !== undefined;
+      const hasSongsCount = p.songs_count !== undefined;
+      if (hasDuration === hasSongsCount) fail('exactly one of duration or songs_count is required');
+      if (hasDuration && !isPositiveInteger(p.duration)) fail('duration must be a positive integer');
+      if (hasSongsCount && !isPositiveInteger(p.songs_count)) fail('songs_count must be a positive integer');
+      break;
+    }
+    default:
+      break;
+  }
+}
 
 /**
  * AI 口令分析器
@@ -103,63 +132,92 @@ export class AIAnalyzer {
 
   /**
    * 调用 LLM API
+   *
+   * 传 response_format=json_schema（避免 json_object 下 Qwen3.5 的 grammar/误判问题）。
+   * 客户端再按同一 JSON Schema 校验输出，校验/解析失败最多重试 1 次。
    */
   private async callAI(query: string, config: AIConfig): Promise<AIAnalysisResult> {
     // 与模型列表端点共用同一套 /v1 归一化规则，避免两处对 api_url 的假设不一致
     const endpoint = aiChatCompletionsUrl(config.api_url);
+    const systemPrompt = (config.system_prompt || '').trim() || DEFAULT_AI_SYSTEM_PROMPT;
 
-    const messages = [
-      { role: 'system', content: AI_SYSTEM_PROMPT },
-      { role: 'user', content: `用户指令：${query}` },
-    ];
+    let correction = '';
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < MAX_AI_ATTEMPTS; attempt++) {
+      const messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: `用户指令：${query}` },
+      ];
+      if (correction) {
+        messages.push({
+          role: 'user',
+          content: `上一次输出未通过格式校验（${correction}）。请只返回符合要求的 JSON，不要输出解释、思考过程或 Markdown 代码块。`,
+        });
+      }
 
-    // 省略 token 上限和采样温度，由服务端使用默认值，兼容推理模型及各类代理。
-    const body: Record<string, unknown> = {
-      model: config.model,
-      messages,
-      response_format: { type: 'json_object' },
-    };
-    // reasoning_split 仅硅基流动（SiliconFlow）原生支持，用于分离推理链使 content 直接是干净 JSON；
-    // 其它 OpenAI 兼容接口对未知字段或忽略或严格 400，故按 api_url 条件附加，避免误伤。
-    if (/siliconflow/i.test(config.api_url || '')) {
-      body.extra_body = { reasoning_split: true };
+      // 不传 max_tokens，由服务端按 auto 处理；temperature 固定 0 保证 JSON 稳定。
+      // response_format 使用 json_schema（明确 schema 比 json_object 在 Qwen3.5/mlx-serve 上更稳）。
+      const body: Record<string, unknown> = {
+        model: config.model,
+        messages,
+        temperature: 0,
+        response_format: AI_RESPONSE_FORMAT,
+      };
+      // reasoning_split 仅硅基流动（SiliconFlow）原生支持，用于分离推理链使 content 直接是干净 JSON；
+      // 其它 OpenAI 兼容接口对未知字段或忽略或严格 400，故按 api_url 条件附加，避免误伤。
+      if (/siliconflow/i.test(config.api_url || '')) {
+        body.extra_body = { reasoning_split: true };
+      }
+
+      // 直接 fetch 的扩展参数必须放在 JSON 顶层；extra_body 是 Python SDK 的透传选项。
+      // 口令提取不需要思考链，Qwen3.7-Flash 等默认思考会耗尽短超时预算（#122）。
+      const thinkingDisabled = canDisableDashScopeThinking(endpoint, config.model) || isLocalPrivateEndpoint(endpoint);
+      if (thinkingDisabled) body.enable_thinking = false;
+
+      try {
+        return await requestAI(endpoint, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${config.api_key}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }, config.timeout, { kind: 'analysis', model: config.model, thinkingDisabled, queryChars: query.length }, async (resp, requestId) => {
+          if (!resp.ok) {
+            throw new Error(`API error: ${resp.status} ${await resp.text()}`);
+          }
+
+          const data = await resp.json();
+          const message = data.choices?.[0]?.message;
+          const content = message?.content as string | undefined;
+          const finishReason = data.choices?.[0]?.finish_reason as string | undefined;
+          const usage = data.usage;
+          songloft.log.info(`[AIAnalyzer] id=${requestId} finish_reason=${finishReason ?? 'unavailable'} content_chars=${content?.length ?? 0} reasoning_chars=${message?.reasoning_content?.length ?? 0} prompt_tokens=${usage?.prompt_tokens ?? 'unavailable'} completion_tokens=${usage?.completion_tokens ?? 'unavailable'} reasoning_tokens=${usage?.completion_tokens_details?.reasoning_tokens ?? 'unavailable'}`);
+          if (!content) {
+            throw new Error('Empty response from AI API');
+          }
+
+          if (finishReason && finishReason !== 'stop') {
+            songloft.log.warn(`[AIAnalyzer] id=${requestId} content may be truncated`);
+          }
+
+          const result = this.parseResponse(content);
+          songloft.log.info(`[AIAnalyzer] id=${requestId} parsed=true confidence=${result.confidence} attempt=${attempt + 1}`);
+          return result;
+        });
+      } catch (e) {
+        const raw = e instanceof Error ? e.message : String(e);
+        // 网络错误、HTTP 错误、超时不重试；仅 JSON 解析/字段校验失败进入下一次尝试。
+        const retryable = /^(?:Invalid AI|AI response params|No JSON found in response|Failed to parse AI response|Empty response from AI API)/.test(raw);
+        if (!retryable || attempt >= MAX_AI_ATTEMPTS - 1) {
+          throw new Error(raw);
+        }
+        lastError = new Error(raw);
+        correction = raw.slice(0, 180);
+        songloft.log.warn(`[AIAnalyzer] attempt=${attempt + 1} invalid response, retrying once: ${correction}`);
+      }
     }
-
-    // 直接 fetch 的扩展参数必须放在 JSON 顶层；extra_body 是 Python SDK 的透传选项。
-    // 口令提取不需要思考链，Qwen3.7-Flash 等默认思考会耗尽短超时预算（#122）。
-    const thinkingDisabled = canDisableDashScopeThinking(endpoint, config.model);
-    if (thinkingDisabled) body.enable_thinking = false;
-
-    return requestAI(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${config.api_key}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    }, config.timeout, { kind: 'analysis', model: config.model, thinkingDisabled, queryChars: query.length }, async (resp, requestId) => {
-      if (!resp.ok) {
-        throw new Error(`API error: ${resp.status} ${await resp.text()}`);
-      }
-
-      const data = await resp.json();
-      const message = data.choices?.[0]?.message;
-      const content = message?.content as string | undefined;
-      const finishReason = data.choices?.[0]?.finish_reason as string | undefined;
-      const usage = data.usage;
-      songloft.log.info(`[AIAnalyzer] id=${requestId} finish_reason=${finishReason ?? 'unavailable'} content_chars=${content?.length ?? 0} reasoning_chars=${message?.reasoning_content?.length ?? 0} prompt_tokens=${usage?.prompt_tokens ?? 'unavailable'} completion_tokens=${usage?.completion_tokens ?? 'unavailable'} reasoning_tokens=${usage?.completion_tokens_details?.reasoning_tokens ?? 'unavailable'}`);
-      if (!content) {
-        throw new Error('Empty response from AI API');
-      }
-
-      if (finishReason && finishReason !== 'stop') {
-        songloft.log.warn(`[AIAnalyzer] id=${requestId} content may be truncated`);
-      }
-
-      const result = this.parseResponse(content);
-      songloft.log.info(`[AIAnalyzer] id=${requestId} parsed=true confidence=${result.confidence}`);
-      return result;
-    });
+    throw lastError || new Error('Failed to parse AI response');
   }
 
   /**
@@ -171,17 +229,21 @@ export class AIAnalyzer {
     const trimmed = content.trim();
 
     // 优先尝试直接解析（reasoning_split=true 时 content 直接是 JSON）
+    let directResult: AIAnalysisResult | null = null;
     try {
       const parsed = JSON.parse(trimmed);
-      return {
-        action: parsed.action || 'unknown',
-        params: parsed.params || {},
-        confidence: (parsed.confidence === 'high' || parsed.confidence === 'medium' || parsed.confidence === 'low')
-          ? parsed.confidence
-          : 'low',
-        rawText: parsed.rawText || '',
+      directResult = {
+        action: parsed.action,
+        params: normalizeParams(parsed.params),
+        confidence: parsed.confidence,
+        rawText: typeof parsed.rawText === 'string' ? parsed.rawText : '',
       };
-    } catch {
+      validateAnalysisResult(directResult);
+      return directResult;
+    } catch (error) {
+      if (directResult) {
+        throw error instanceof Error ? error : new Error(String(error));
+      }
       songloft.log.warn(`[AIAnalyzer] Direct JSON parse failed, content_chars=${content.length}; trying fallback`);
     }
 
@@ -218,13 +280,13 @@ export class AIAnalyzer {
       throw new Error('Failed to parse AI response');
     }
 
-    return {
-      action: parsed.action || 'unknown',
-      params: parsed.params || {},
-      confidence: (parsed.confidence === 'high' || parsed.confidence === 'medium' || parsed.confidence === 'low')
-        ? parsed.confidence
-        : 'low',
-      rawText: parsed.rawText || '',
+    const result: AIAnalysisResult = {
+      action: parsed.action,
+      params: normalizeParams(parsed.params),
+      confidence: parsed.confidence,
+      rawText: typeof parsed.rawText === 'string' ? parsed.rawText : '',
     };
+    validateAnalysisResult(result);
+    return result;
   }
 }

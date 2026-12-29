@@ -24,6 +24,7 @@ import type {
 
 import { DEFAULT_MEMORY_MAX_RECORDS, normalizeMemoryMaxRecords } from '../memory/types';
 import { getDefaultVoiceCommands } from '../voicecmd/defaults';
+import { DEFAULT_AI_SYSTEM_PROMPT } from '../voicecmd/ai_prompt';
 
 // ===== 存储键常量 =====
 const STORAGE_KEY_CONFIG = 'config';
@@ -114,6 +115,7 @@ function defaultAIConfig(): AIConfig {
     api_key: '',
     model: 'qwen-flash',
     timeout: 6,
+    system_prompt: DEFAULT_AI_SYSTEM_PROMPT,
   };
 }
 
@@ -592,7 +594,16 @@ export class ConfigManager {
 
   /** 获取 AI 配置 */
   async getAIConfig(): Promise<AIConfig> {
-    return this.load<AIConfig>(STORAGE_KEY_AI_CONFIG, defaultAIConfig());
+    const defaults = defaultAIConfig();
+    const stored = await this.load<Partial<AIConfig>>(STORAGE_KEY_AI_CONFIG, {});
+    const merged: AIConfig = {
+      ...defaults,
+      ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}),
+    };
+    if (!merged.system_prompt || !merged.system_prompt.trim()) {
+      merged.system_prompt = defaults.system_prompt;
+    }
+    return merged;
   }
 
   /** 保存 AI 配置 */

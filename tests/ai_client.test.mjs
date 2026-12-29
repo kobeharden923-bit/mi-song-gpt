@@ -37,6 +37,9 @@ test('chat returns content only, bounds stored text, and uses non-streaming conn
     assert.equal(body.stream, false);
     assert.equal(body.model, 'model');
     assert.equal(body.max_tokens, 2048);
+    assert.equal(body.temperature, 0.7);
+    assert.equal(Object.hasOwn(body, 'response_format'), false);
+    assert.equal(Object.hasOwn(body, 'enable_thinking'), false);
     assert.equal(options.headers['X-Fetch-Timeout-Ms'], '1000');
     assert.equal(options.headers.Authorization, 'Bearer private-test-key');
     return Response.json({ choices: [{ message: { content: '答'.repeat(20000), reasoning_content: '不可播报' } }] });
@@ -45,6 +48,20 @@ test('chat returns content only, bounds stored text, and uses non-streaming conn
   assert.equal(value.length, 16000);
   assert.ok(!value.includes('不可播报'));
 });
+test('local private QA endpoint sends enable_thinking false and keeps max_tokens', async (t) => {
+  storageOf(t);
+  let body;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    body = JSON.parse(options.body);
+    return answer('答');
+  });
+  await new AIClient().request({ ...config, api_url: 'http://192.168.1.188:11234/v1' }, messages('问'), 'chat');
+  assert.equal(body.temperature, 0.7);
+  assert.equal(body.max_tokens, 2048);
+  assert.equal(body.enable_thinking, false);
+  assert.equal(Object.hasOwn(body, 'response_format'), false);
+});
+
 test('timeout, bad JSON and network failures release slots without exposing credentials', async (t) => {
   const { logs } = storageOf(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
