@@ -27,8 +27,12 @@ export interface QAConfig {
   thinking_notice?: string;
   native_answer_wait_sec?: number;
   web_search_enabled?: boolean;
+  web_search_provider?: 'ark' | 'mcp';
   web_search_strategy?: 'auto' | 'hybrid';
   web_search_fallback_notice?: string;
+  mcp_search_url?: string;
+  mcp_search_token?: string;
+  mcp_search_count?: number;
   max_reply_length?: number;
   followup_seconds?: number;
   memory_enabled?: boolean;

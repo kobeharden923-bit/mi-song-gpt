@@ -131,8 +131,12 @@ function defaultQAConfig(): QAConfig {
     thinking_notice: '正在思考，请稍等',
     native_answer_wait_sec: 4,
     web_search_enabled: false,
+    web_search_provider: 'ark',
     web_search_strategy: 'hybrid',
     web_search_fallback_notice: '联网搜索暂时不可用，以下内容可能不是最新。',
+    mcp_search_url: '',
+    mcp_search_token: '',
+    mcp_search_count: 3,
     max_reply_length: 100,
     followup_seconds: 60,
     memory_enabled: true,
@@ -159,6 +163,10 @@ function mergeQAConfig(stored: Partial<QAConfig> | null | undefined): QAConfig {
   merged.history_days = Math.max(1, Math.min(30, Math.round(Number(merged.history_days) || 30)));
   if (merged.web_search_strategy !== 'auto' && merged.web_search_strategy !== 'hybrid')
     merged.web_search_strategy = 'hybrid';
+  if (merged.web_search_provider !== 'mcp') merged.web_search_provider = 'ark';
+  merged.mcp_search_url = typeof merged.mcp_search_url === 'string' ? merged.mcp_search_url.trim() : '';
+  merged.mcp_search_token = typeof merged.mcp_search_token === 'string' ? merged.mcp_search_token.trim() : '';
+  merged.mcp_search_count = Math.max(1, Math.min(20, Math.round(Number(merged.mcp_search_count) || 3)));
   delete (merged as unknown as Record<string, unknown>).history_max_length;
   return merged;
 }

@@ -34,10 +34,12 @@ const memoryModule = {
   qaConnection: (config) => ({ enabled: config.enabled, api_url: config.api_url, api_key: config.api_key, model: config.model, timeout: config.timeout }),
   ChatMemoryService: class {},
 };
+const mcpSearchModule = { mcpWebSearch: async () => { throw new Error('unexpected mcp search'); } };
 const { isXiaoAIAnswerFailure, QAFallback } = loadTs('../src/voicecmd/qa_fallback.ts', {
   '../utils/ai_url': aiUrl,
   '../chat/memory': memoryModule,
   '../utils/ai_request': { requestAI: async () => { throw new Error('unused in tests'); } },
+  './mcp_search': mcpSearchModule,
 });
 
 // ===== isXiaoAIAnswerFailure：小爱兜底话术 =====
@@ -183,6 +185,40 @@ test('memory load failure degrades to answering without context', async () => {
   const result = await qa.handle(baseInput());
   assert.equal(result.outcome, 'answered_by_llm');
   assert.equal(calls.requests[0].messages.length, 2, '无快照时仅 system + user');
+});
+
+test('mcp provider injects search context before the user question', async () => {
+  const seen = [];
+  mcpSearchModule.mcpWebSearch = async (opts) => {
+    seen.push(opts);
+    return '1. 搜索标题 — https://example.com\n摘要内容';
+  };
+  try {
+    const { qa, calls } = qaOf(t => t, {
+      config: {
+        web_search_enabled: true,
+        web_search_provider: 'mcp',
+        web_search_strategy: 'auto',
+        mcp_search_url: 'http://192.168.1.188:3425/mcp/magpie/web-search',
+        mcp_search_token: 'mcp-key',
+        mcp_search_count: 3,
+      },
+      native: null,
+    });
+    const result = await qa.handle(baseInput('今天天气怎么样'));
+    assert.equal(result.outcome, 'answered_by_llm');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].query, '今天天气怎么样');
+    assert.equal(seen[0].count, 3);
+    const messages = calls.requests[0].messages;
+    assert.equal(messages.length, 3);
+    assert.equal(messages[1].role, 'user');
+    assert.match(messages[1].content, /网络搜索结果/);
+    assert.match(messages[1].content, /搜索标题/);
+    assert.equal(messages[2].content, '今天天气怎么样');
+  } finally {
+    mcpSearchModule.mcpWebSearch = async () => { throw new Error('unexpected mcp search'); };
+  }
 });
 
 test('disabled or incomplete config skips takeover', async () => {

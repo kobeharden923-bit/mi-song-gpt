@@ -1064,7 +1064,15 @@ function formatOutcomeMeta(item: ConversationMessage): string {
           <div class="field setting-field-control"><label class="field-label">联网搜索</label><SlSwitch :model-value="!!state.config.qa_config?.web_search_enabled" @update:model-value="setQAWebSearch" /></div>
           <div class="field"><label class="field-label">搜索策略</label><SlSelect :model-value="state.config.qa_config?.web_search_strategy || 'hybrid'" :options="qaSearchStrategyOptions" aria-label="联网搜索策略" @update:model-value="setQAStrategy" /></div>
         </div>
-        <p class="field-help">联网搜索走火山方舟 Responses API（web_search 工具），需在方舟控制台开通「联网搜索」内容插件；"按需联网"只在问到天气/新闻/股价等时效性话题时联网，失败自动降级普通回答。</p>
+        <div class="field-grid">
+          <div class="field"><label class="field-label">搜索提供方</label><SlSelect :model-value="state.config.qa_config?.web_search_provider || 'ark'" :options="[{ value: 'ark', label: '火山方舟 Responses' }, { value: 'mcp', label: 'Magpie MCP' }]" aria-label="搜索提供方" @update:model-value="state.config.qa_config.web_search_provider = $event === 'mcp' ? 'mcp' : 'ark'; qaSave()" /></div>
+          <div v-if="(state.config.qa_config?.web_search_provider || 'ark') === 'mcp'" class="field"><label class="field-label">搜索结果数量</label><SlInput :model-value="String(state.config.qa_config?.mcp_search_count ?? 3)" type="number" aria-label="MCP 搜索结果数量" @update:model-value="state.config.qa_config.mcp_search_count = Math.max(1, Math.min(20, Number($event) || 3))" @change="qaSave" /></div>
+        </div>
+        <template v-if="(state.config.qa_config?.web_search_provider || 'ark') === 'mcp'">
+          <div class="field"><label class="field-label">MCP 地址</label><SlInput :model-value="state.config.qa_config?.mcp_search_url || ''" placeholder="http://192.168.1.188:3425/mcp/magpie/web-search" @update:model-value="state.config.qa_config.mcp_search_url = $event" @change="qaSave" /></div>
+          <div class="field"><label class="field-label">MCP Key</label><SlInput :model-value="state.config.qa_config?.mcp_search_token || ''" type="password" placeholder="Magpie Web Search Key" @update:model-value="state.config.qa_config.mcp_search_token = $event" @change="qaSave" /></div>
+        </template>
+        <p class="field-help">火山方舟走 Responses API（web_search 工具）；Magpie MCP 走外部 MCP 服务，搜索后把结果注入上下文交给本地模型总结。"按需联网"只在问到天气/新闻/股价等时效性话题时联网，失败自动降级普通回答。</p>
         <div class="field"><label class="field-label">人设提示词</label><SlInput :model-value="state.config.qa_config?.system_prompt || ''" placeholder="问答人设与回答长度约束" @update:model-value="state.config.qa_config.system_prompt = $event" @change="qaSave" /></div>
         <div class="field-grid">
           <div class="field"><label class="field-label">思考提示</label><SlInput :model-value="state.config.qa_config?.thinking_notice ?? ''" placeholder="打断小爱后先播的提示，留空关闭" @update:model-value="state.config.qa_config.thinking_notice = $event" @change="qaSave" /></div>

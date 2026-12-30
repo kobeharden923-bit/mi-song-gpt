@@ -415,8 +415,20 @@ export function registerConfigHandlers(
         if (newQA.web_search_strategy === 'auto' || newQA.web_search_strategy === 'hybrid') {
           qaConfig.web_search_strategy = newQA.web_search_strategy;
         }
+        if (newQA.web_search_provider === 'ark' || newQA.web_search_provider === 'mcp') {
+          qaConfig.web_search_provider = newQA.web_search_provider;
+        }
         if (typeof newQA.web_search_fallback_notice === 'string') {
           qaConfig.web_search_fallback_notice = newQA.web_search_fallback_notice;
+        }
+        if (typeof newQA.mcp_search_url === 'string') {
+          qaConfig.mcp_search_url = newQA.mcp_search_url.trim();
+        }
+        if (typeof newQA.mcp_search_token === 'string') {
+          qaConfig.mcp_search_token = newQA.mcp_search_token.trim();
+        }
+        if (typeof newQA.mcp_search_count === 'number') {
+          qaConfig.mcp_search_count = Math.max(1, Math.min(20, Math.round(newQA.mcp_search_count)));
         }
         if (typeof newQA.max_reply_length === 'number') {
           qaConfig.max_reply_length = Math.max(0, Math.min(500, Math.round(newQA.max_reply_length)));

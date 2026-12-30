@@ -316,9 +316,13 @@ export interface QAConfig {
   system_prompt: string;           // 问答人设提示词
   thinking_notice: string;         // 打断小爱后先播的占位提示，空串=不播
   native_answer_wait_sec: number;  // 等待小爱原生回答的最长秒数（0=不等）
-  web_search_enabled: boolean;     // 联网搜索（火山方舟 Responses API web_search 工具）
+  web_search_enabled: boolean;     // 联网搜索总开关
+  web_search_provider: 'ark' | 'mcp'; // ark=火山方舟 Responses API；mcp=Magpie Web Search MCP
   web_search_strategy: 'auto' | 'hybrid'; // auto=全联网；hybrid=本地正则判时效性再联网
   web_search_fallback_notice: string;     // 搜索失败降级普通回答时的前置提示
+  mcp_search_url: string;          // Magpie MCP 端点地址
+  mcp_search_token: string;        // Magpie Bearer Key（不是 Songloft 插件 Token）
+  mcp_search_count: number;        // 搜索结果数量 1-20，默认 3
   max_reply_length: number;        // TTS 单段最大长度，超长按句切分（0=不切分）
   followup_seconds: number;        // 追问窗口：距上一轮回答 N 秒内跳过小爱闸门直接作答（0=关闭）
   memory_enabled: boolean;         // 自动提取与使用长期记忆（用户记忆）
