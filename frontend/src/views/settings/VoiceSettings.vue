@@ -572,9 +572,12 @@ async function testSource(): Promise<void> {
     return;
   }
   try {
-    let url = source.url;
-    if (!/^https?:\/\//i.test(url)) url = `${window.location.origin}${url}`;
-    const token = source.token.trim() || window.SongloftPlugin?.getAuthToken?.() || '';
+    const rawUrl = (source.url || '').trim();
+    const isPluginRelativeUrl = !!rawUrl && !/^https?:\/\//i.test(rawUrl);
+    let url = rawUrl;
+    if (isPluginRelativeUrl) url = `${window.location.origin}${url}`;
+    // 外部绝对 URL 不能借用宿主插件 Token；只有相对的本机插件地址才允许回退到插件 Token。
+    const token = source.token.trim() || (isPluginRelativeUrl ? window.SongloftPlugin?.getAuthToken?.() || '' : '');
     const response = await fetch(url, {
       method: 'POST',
       headers: {

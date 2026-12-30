@@ -126,13 +126,16 @@ export class OnlineSearcher {
    * 解析单个源的认证 Token
    * 源自定义的 token 优先，否则使用插件 token
    */
-  private async resolveSourceToken(source: ExternalSearchSource): Promise<string> {
+  private async resolveSourceToken(source: ExternalSearchSource, allowPluginToken: boolean): Promise<string> {
     const userToken = (source.token || '').trim();
     if (userToken) {
       return userToken;
     }
+    // 只有相对路径的本机插件接口才使用宿主插件 Token；
+    // 绝对外部 URL 绝不携带插件 Token，避免把宿主长期凭证发给第三方。
+    if (!allowPluginToken) return '';
     const pluginToken = await songloft.plugin.getToken();
-    return `Bearer ${pluginToken}`;
+    return pluginToken ? `Bearer ${pluginToken}` : '';
   }
 
   /**
@@ -237,13 +240,17 @@ export class OnlineSearcher {
     });
 
     try {
+      const rawSourceUrl = (source.url || '').trim();
+      const isPluginRelativeUrl = !!rawSourceUrl && !/^https?:\/\//i.test(rawSourceUrl);
       const baseUrl = await this.resolveSourceUrl(source);
       if (!baseUrl) return null;
-      const authToken = await this.resolveSourceToken(source);
+      const authToken = await this.resolveSourceToken(source, isPluginRelativeUrl);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = authToken;
       songloft.log.info('[OnlineSearcher] [Diag] Request POST ' + baseUrl + ' body=' + JSON.stringify(reqBody));
       const fetchPromise = fetch(baseUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: authToken },
+        headers,
         body: JSON.stringify(reqBody),
       });
       const fetchResp = await Promise.race([fetchPromise, timeoutPromise]);

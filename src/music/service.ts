@@ -21,6 +21,7 @@ import { ChatMemoryService } from '../chat/memory';
 import { AIClient } from '../ai/client';
 import { updateDeviceStatusCache } from '../handlers/playlist';
 import { callHostAPI, getHostAPIBaseUrl } from '../utils/http';
+import { isSafeExternalProbeUrl } from '../utils/url_guard';
 import { findFavoritesPlaylist } from '../utils/favorites';
 import { MemoryService } from '../memory';
 import { parseTimeDuration, parseSongsCount, parseSongIndex, detectSleepTimerMode, formatRemaining } from '../sleep_timer';
@@ -1668,26 +1669,64 @@ export class MusicCommandService {
       return true;
     }
 
+    if (!isSafeExternalProbeUrl(rawUrl)) {
+      songloft.log.warn(`[MusicCommandService] 外部直链体检拦截非公网/非法 URL: ${rawUrl.slice(0, 80)}`);
+      return false;
+    }
+
     const started = Date.now();
     try {
-      const resp = await Promise.race([
-        fetch(rawUrl, {
-          method: 'GET',
-          headers: { Range: 'bytes=0-0', 'X-Fetch-Timeout-Ms': String(URL_HEALTH_CHECK_TIMEOUT_MS) },
-        }),
-        new Promise<never>((_, reject) =>
+      const result = await Promise.race([
+        this.probeExternalUrl(rawUrl),
+        new Promise<{ ok: boolean; status: number }>((_, reject) =>
           setTimeout(() => reject(new Error('probe timeout')), URL_HEALTH_CHECK_TIMEOUT_MS)),
       ]);
-      const ok = resp.ok || resp.status === 206;
-      if (!ok) {
-        songloft.log.warn(`[MusicCommandService] 外部直链体检不通过 status=${resp.status} (${Date.now() - started}ms): ${rawUrl.slice(0, 80)}`);
+      if (!result.ok) {
+        songloft.log.warn(`[MusicCommandService] 外部直链体检不通过 status=${result.status} (${Date.now() - started}ms): ${rawUrl.slice(0, 80)}`);
       }
-      return ok;
+      return result.ok;
     } catch (e) {
       // 外部直链超时/网络错就判死——本检查的原意就是防过期直链。
       songloft.log.warn(`[MusicCommandService] 外部直链体检异常 (${Date.now() - started}ms): ${String(e)} → 判为不健康`);
       return false;
     }
+  }
+
+  /**
+   * 探测外部直链，最多跟随 2 次重定向；每一跳都必须通过公网 URL 校验，
+   * 防止「公网 URL 302 到内网地址」绕过首跳检查。
+   */
+  private async probeExternalUrl(rawUrl: string): Promise<{ ok: boolean; status: number }> {
+    let currentUrl = rawUrl;
+    let lastStatus = 0;
+    for (let hop = 0; hop <= 2; hop++) {
+      if (!isSafeExternalProbeUrl(currentUrl)) {
+        return { ok: false, status: lastStatus };
+      }
+      const resp = await fetch(currentUrl, {
+        method: 'GET',
+        headers: {
+          Range: 'bytes=0-0',
+          'X-Fetch-Timeout-Ms': String(URL_HEALTH_CHECK_TIMEOUT_MS),
+          'X-Fetch-No-Redirect': '1',
+        },
+      });
+      lastStatus = resp.status;
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers && typeof (resp.headers as any).get === 'function'
+          ? (resp.headers as any).get('location')
+          : '';
+        if (!location) return { ok: false, status: resp.status };
+        try {
+          currentUrl = new URL(location, currentUrl).toString();
+        } catch {
+          return { ok: false, status: resp.status };
+        }
+        continue;
+      }
+      return { ok: resp.ok || resp.status === 206, status: resp.status };
+    }
+    return { ok: false, status: lastStatus };
   }
 
   private async findLocalSongCandidate(searchTerm: string): Promise<SongSearchCandidate | null> {

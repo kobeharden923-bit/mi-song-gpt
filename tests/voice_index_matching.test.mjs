@@ -46,6 +46,7 @@ const { MusicCommandService: VoiceEngine } = loadSource('../src/music/service.ts
   '../voicecmd/online_searcher': {},
   '../handlers/playlist': {},
   '../utils/http': {},
+  '../utils/url_guard': loadSource('../src/utils/url_guard.ts', {}),
   '../utils/favorites': {},
   '../memory': {},
   '../sleep_timer': sleepTimer,
