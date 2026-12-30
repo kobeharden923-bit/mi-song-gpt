@@ -35,11 +35,22 @@ const memoryModule = {
   ChatMemoryService: class {},
 };
 const mcpSearchModule = { mcpWebSearch: async () => { throw new Error('unexpected mcp search'); } };
-const { isXiaoAIAnswerFailure, QAFallback } = loadTs('../src/voicecmd/qa_fallback.ts', {
+const { isXiaoAIAnswerFailure, parseQAExplicitTrigger, QAFallback } = loadTs('../src/voicecmd/qa_fallback.ts', {
   '../utils/ai_url': aiUrl,
   '../chat/memory': memoryModule,
   '../utils/ai_request': { requestAI: async () => { throw new Error('unused in tests'); } },
   './mcp_search': mcpSearchModule,
+});
+
+// ===== 句首「AI回答」触发词 =====
+
+test('parseQAExplicitTrigger only matches the leading trigger', () => {
+  assert.equal(parseQAExplicitTrigger('AI回答 地球为什么不是圆的'), '地球为什么不是圆的');
+  assert.equal(parseQAExplicitTrigger('ai回答，今天天气怎么样'), '今天天气怎么样');
+  assert.equal(parseQAExplicitTrigger('ai 回答: 讲个笑话'), '讲个笑话');
+  assert.equal(parseQAExplicitTrigger('地球为什么不是圆的'), null);
+  assert.equal(parseQAExplicitTrigger('请问AI回答是什么'), null);
+  assert.equal(parseQAExplicitTrigger('AI回答'), '');
 });
 
 // ===== isXiaoAIAnswerFailure：小爱兜底话术 =====
@@ -109,7 +120,7 @@ assert.equal(QAFallback.sanitizeForTTS('<think>推理过程</think>答案'), '�
 
 const qaConfigOf = (updates = {}) => ({
   enabled: true, api_url: 'https://example.test/v1', api_key: 'test-only', model: 'model', timeout: 30,
-  system_prompt: '人设', thinking_notice: '', native_answer_wait_sec: 0, web_search_enabled: false,
+  system_prompt: '人设', thinking_notice: '', native_answer_wait_sec: 0, force_llm_answer: false, web_search_enabled: false,
   web_search_strategy: 'hybrid', web_search_fallback_notice: '', max_reply_length: 0, followup_seconds: 60,
   memory_enabled: true, context_turns: 12, history_limit: 500, history_days: 30, ...updates,
 });
@@ -218,6 +229,55 @@ test('mcp provider injects search context before the user question', async () =>
     assert.equal(messages[2].content, '今天天气怎么样');
   } finally {
     mcpSearchModule.mcpWebSearch = async () => { throw new Error('unexpected mcp search'); };
+  }
+});
+
+test('force_llm_answer bypasses a valid native answer for knowledge questions', async () => {
+  const { qa, calls } = qaOf(t => t, {
+    config: { force_llm_answer: true },
+    native: '小爱原生回答',
+    answer: '大模型回答',
+  });
+  const result = await qa.handle(baseInput('地球为什么不是圆的'));
+  assert.equal(result.handled, true);
+  assert.equal(result.outcome, 'answered_by_llm');
+  assert.equal(result.answer, '大模型回答');
+  assert.equal(calls.native, 0, '强制接管时不读取小爱原生回答');
+  assert.equal(calls.requests.length, 1);
+});
+
+test('explicit trigger bypasses native answer without enabling force_llm_answer', async () => {
+  const { qa, calls } = qaOf(t => t, {
+    native: '小爱原生回答',
+    answer: '大模型回答',
+  });
+  const result = await qa.handle({ ...baseInput('地球为什么不是圆的'), forceLlm: true });
+  assert.equal(result.handled, true);
+  assert.equal(result.outcome, 'answered_by_llm');
+  assert.equal(result.answer, '大模型回答');
+  assert.equal(calls.native, 0);
+  assert.equal(calls.requests.length, 1);
+});
+
+test('force_llm_answer leaves device control to XiaoAI even when classified as qa', async () => {
+  for (const aiResult of [
+    { action: 'device_control', confidence: 'high', params: {}, rawText: '' },
+    { action: 'qa', confidence: 'high', params: {}, rawText: '' },
+  ]) {
+    const { qa, calls } = qaOf(t => t, {
+      config: { force_llm_answer: true },
+      native: '好的',
+      answer: '大模型回答',
+    });
+    const result = await qa.handle({
+      ...baseInput('打开客厅的灯'),
+      aiEnabled: true,
+      aiResult,
+    });
+    assert.equal(result.handled, false);
+    assert.equal(result.outcome, 'answered_by_xiaoai');
+    assert.equal(calls.native, 0);
+    assert.equal(calls.requests.length, 0);
   }
 });
 

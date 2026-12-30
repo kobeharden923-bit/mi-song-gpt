@@ -316,6 +316,7 @@ export interface QAConfig {
   system_prompt: string;           // 问答人设提示词
   thinking_notice: string;         // 打断小爱后先播的占位提示，空串=不播
   native_answer_wait_sec: number;  // 等待小爱原生回答的最长秒数（0=不等）
+  force_llm_answer: boolean;       // 强制知识问答交给大模型，忽略小爱原生回答（设备控制仍交小爱）
   web_search_enabled: boolean;     // 联网搜索总开关
   web_search_provider: 'ark' | 'mcp'; // ark=火山方舟 Responses API；mcp=Magpie Web Search MCP
   web_search_strategy: 'auto' | 'hybrid'; // auto=全联网；hybrid=本地正则判时效性再联网

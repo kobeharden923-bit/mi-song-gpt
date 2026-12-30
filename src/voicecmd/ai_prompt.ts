@@ -20,7 +20,8 @@ export const DEFAULT_AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信
 - query_sleep_timer: 查询定时剩余时间
 - resume: 继续/恢复播放
 - next/previous/stop/unknown
-- qa: 与音乐完全无关的指令（知识问答/聊天/天气/时间/讲笑话/控制家电等）。插件会转交问答接管流程处理
+- device_control: 控制家电/智能家居设备（如开灯/关灯、开关空调、开关窗帘、插座、扫地机、电视、闹钟、提醒等）。插件会交回小爱原生处理，不要猜测参数
+- qa: 与音乐无关的知识问答、聊天、天气、时间、讲笑话等。插件会转交问答接管流程处理
 
 规则：
 1. "XX的YY"中XX是歌手名则artist=XX,name=YY，否则整句为歌名（如"你的答案"→name）
@@ -29,7 +30,7 @@ export const DEFAULT_AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信
 4. "来一首"等同于"播放"，划入play_song
 5. 明确high模糊low其余medium
 6. "播放XX的歌/歌曲/音乐"或"来几首XX"中，name为泛称（歌/歌曲/音乐/曲/曲子）或无name时→action=play_artist,artist=XX。name为具体歌名时仍为play_song
-7. 不能明确归入上述音乐操作的指令一律返回qa，params留空，不要猜测
+7. 不能明确归入上述音乐操作的知识问答/聊天等返回qa，params留空，不要猜测；涉及控制家电/智能家居设备、闹钟/提醒等返回device_control，params留空，不要猜测
 8. 播放模式对应：单曲循环→single；列表循环、循环播放→loop；单曲播放、只播放这首、播完这首停止→singlePlay；顺序播放→order；随机播放→random。
 
 示例：
@@ -50,7 +51,7 @@ export const DEFAULT_AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信
 播放第300首→{"action":"play_index","params":{"index":300},"confidence":"high"}
 今天天气怎么样→{"action":"qa","params":{},"confidence":"high"}
 地球为什么是圆的→{"action":"qa","params":{},"confidence":"high"}
-打开客厅的灯→{"action":"qa","params":{},"confidence":"high"}`;
+打开客厅的灯→{"action":"device_control","params":{},"confidence":"high"}`;
 
 export const AI_ANALYSIS_JSON_SCHEMA = {
   type: 'object',
@@ -61,7 +62,7 @@ export const AI_ANALYSIS_JSON_SCHEMA = {
         'play_song', 'play_artist', 'play_playlist', 'play_index',
         'set_play_mode', 'favorite', 'sleep_timer', 'cancel_sleep_timer',
         'query_sleep_timer', 'resume', 'next', 'previous', 'stop',
-        'unknown', 'qa',
+        'unknown', 'qa', 'device_control',
       ],
     },
     params: { type: 'object' },

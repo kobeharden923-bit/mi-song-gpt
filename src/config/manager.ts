@@ -130,6 +130,7 @@ function defaultQAConfig(): QAConfig {
     system_prompt: '你是一个智能音箱助手，请用简洁的口语回答用户的问题，每次回答控制在150字以内，不要使用 markdown、列表和特殊符号。',
     thinking_notice: '正在思考，请稍等',
     native_answer_wait_sec: 4,
+    force_llm_answer: false,
     web_search_enabled: false,
     web_search_provider: 'ark',
     web_search_strategy: 'hybrid',
@@ -161,6 +162,7 @@ function mergeQAConfig(stored: Partial<QAConfig> | null | undefined): QAConfig {
   merged.context_turns = Math.max(1, Math.min(24, Math.round(Number(merged.context_turns) || 12)));
   merged.history_limit = Math.max(12, Math.min(500, Math.round(Number(merged.history_limit) || 500)));
   merged.history_days = Math.max(1, Math.min(30, Math.round(Number(merged.history_days) || 30)));
+  merged.force_llm_answer = merged.force_llm_answer === true;
   if (merged.web_search_strategy !== 'auto' && merged.web_search_strategy !== 'hybrid')
     merged.web_search_strategy = 'hybrid';
   if (merged.web_search_provider !== 'mcp') merged.web_search_provider = 'ark';

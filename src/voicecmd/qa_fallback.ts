@@ -32,6 +32,8 @@ export interface QAHandleInput {
   aiResult: AIAnalysisResult | null;
   /** 判定器是否启用 */
   aiEnabled: boolean;
+  /** 显式触发（如句首说“AI回答”）：跳过小爱原生回答闸门 */
+  forceLlm?: boolean;
 }
 
 export interface QAHandleOutput {
@@ -83,9 +85,20 @@ const FRESHNESS_RE = new RegExp(
   'i',
 );
 
+// 强制大模型接管时，设备控制/闹钟类指令仍交小爱；仅匹配祈使式控制口令，避免误伤知识问答。
+const DEVICE_CONTROL_CMD_RE = /^(?:请|帮我|麻烦|把|将)?(?:打开|关闭|关掉|开启|启动|停止|开一下|关一下|开|关|调高|调低|调大|调小|调到|设置|设定|取消|定一个|定个).{0,16}(?:灯|空调|风扇|窗帘|插座|开关|电视|热水器|地暖|暖气|洗衣机|冰箱|门锁|扫地机|净化器|加湿器|除湿机|闹钟|提醒|闹铃|定时)|(?:灯|空调|风扇|窗帘|插座|电视|热水器|地暖|暖气|洗衣机|冰箱|门锁|扫地机|净化器|加湿器|除湿机).{0,12}(?:打开|关闭|关掉|开一下|关一下|开|关|调高|调低|调大|调小|调到)/i;
+
 /** 判断小爱的原生回答是否属于"答不上来" */
 export function isXiaoAIAnswerFailure(text: string): boolean {
   return XIAOAI_ANSWER_FAILURE_RE.test(String(text || ''));
+}
+
+/** 句首「AI回答」显式触发词：返回去掉触发词后的问题；未命中返回 null。 */
+export function parseQAExplicitTrigger(query: string): string | null {
+  const text = String(query || '');
+  const match = text.match(/^\s*ai\s*回答[\s,，:：、]*/i);
+  if (!match) return null;
+  return text.slice(match[0].length).trim();
 }
 
 // ===== 实现 =====
@@ -126,6 +139,13 @@ export class QAFallback {
     const deviceId = msg.device_id;
     const scope = accountScope(accountId);
 
+    // 设备控制、闹钟/提醒类即使强制大模型接管问答，也交回小爱原生处理。
+    const isDeviceControl = input.aiResult?.action === 'device_control' || DEVICE_CONTROL_CMD_RE.test(query);
+    if (isDeviceControl) {
+      songloft.log.info('[QA] device control left to XiaoAI');
+      return { handled: false, outcome: 'answered_by_xiaoai', note: 'device_control' };
+    }
+
     // 触发条件：判定器不可用（未启用/失败/未产生音乐动作），或判定结果为 qa/unknown/低置信。
     // 能走到这里的消息必然没有执行任何音乐操作（engine 保证），所以只需排除
     // "判定器明确给出了可执行的音乐动作但置信度不达标"以外的情形都算 QA 候选——
@@ -155,9 +175,11 @@ export class QAFallback {
       const lastTurn = completed[completed.length - 1];
       const inFollowup = cfg.followup_seconds > 0 && !!lastTurn && (Date.now() - lastTurn.created_at) < cfg.followup_seconds * 1000;
 
-      // 1) 小爱原生回答闸门（追问窗口内跳过——上下文在我们手里，交给同一个大脑接）
+      // 1) 小爱原生回答闸门（追问窗口、强制接管开关或句首“AI回答”触发时跳过）
+      const forceLlm = cfg.force_llm_answer === true || input.forceLlm === true;
+      const bypassNativeGate = inFollowup || forceLlm;
       let nativeMs: number | undefined;
-      if (!inFollowup) {
+      if (!bypassNativeGate) {
         const nativeStart = Date.now();
         const native = await this.waitForNativeAnswer(msg, accountId, deviceId, cfg);
         nativeMs = Date.now() - nativeStart;
@@ -170,6 +192,8 @@ export class QAFallback {
         } else {
           songloft.log.info('[QA] no native answer within wait window, taking over');
         }
+      } else if (forceLlm && !inFollowup) {
+        songloft.log.info(`[QA] ${input.forceLlm ? 'explicit trigger' : 'force_llm_answer enabled'}, skipping native gate`);
       } else {
         songloft.log.info('[QA] followup window open, skipping native gate');
       }

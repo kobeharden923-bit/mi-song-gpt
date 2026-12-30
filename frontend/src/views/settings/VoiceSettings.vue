@@ -652,6 +652,11 @@ function setQAEnabled(enabled: boolean): void {
   notify(enabled ? '问答接管已开启' : '问答接管已关闭', 'success');
 }
 
+function setQAForceLlm(enabled: boolean): void {
+  state.config.qa_config.force_llm_answer = enabled;
+  qaSave();
+}
+
 function setQAWebSearch(enabled: boolean): void {
   state.config.qa_config.web_search_enabled = enabled;
   qaSave();
@@ -1054,6 +1059,7 @@ function formatOutcomeMeta(item: ConversationMessage): string {
       <p class="field-help">播放类指令之外的问题：小爱能答则不打扰，答不上来由大模型接管回答（可联网）。</p>
       <SettingRow title="启用问答接管" :subtitle="state.config.voice_command_enabled ? '先等小爱原生回答，答不上来才切换问答模型' : '需要先开启语音口令'"><SlSwitch :model-value="!!state.config.qa_config?.enabled" :disabled="!state.config.voice_command_enabled" @update:model-value="setQAEnabled" /></SettingRow>
       <div v-if="!state.config.voice_command_enabled" class="dependency-hint"><SlIcon name="warning" :size="18" /><span>需要先开启"语音口令"才能使用问答接管。</span></div>
+        <SettingRow title="强制大模型接管知识问答" subtitle="开启后知识问答不再采用小爱原生回答；设备控制、闹钟/提醒仍交回小爱。也可在问题开头说「AI回答」临时触发"><SlSwitch aria-label="强制大模型接管知识问答" :model-value="!!state.config.qa_config?.force_llm_answer" :disabled="!state.config.voice_command_enabled" @update:model-value="setQAForceLlm" /></SettingRow>
         <div class="field"><label class="field-label">API 地址</label><SlInput :model-value="state.config.qa_config?.api_url || ''" placeholder="https://ark.cn-beijing.volces.com/api/v3" @update:model-value="state.config.qa_config.api_url = $event" @change="qaSave" /><p class="field-help">OpenAI 兼容地址；火山方舟填到 /api/v3，与语义判定模型可各配各的服务商。</p></div>
         <div class="field"><label class="field-label">API Key</label><SlInput :model-value="state.config.qa_config?.api_key || ''" type="password" placeholder="ark-..." @update:model-value="state.config.qa_config.api_key = $event" @change="qaSave" /></div>
         <div class="field-grid">

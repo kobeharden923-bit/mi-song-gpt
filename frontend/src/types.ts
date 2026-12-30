@@ -26,6 +26,7 @@ export interface QAConfig {
   system_prompt?: string;
   thinking_notice?: string;
   native_answer_wait_sec?: number;
+  force_llm_answer?: boolean;
   web_search_enabled?: boolean;
   web_search_provider?: 'ark' | 'mcp';
   web_search_strategy?: 'auto' | 'hybrid';

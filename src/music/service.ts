@@ -16,7 +16,7 @@ import { GroupCoordinator } from '../group/coordinator';
 import { URLBuilder } from '../player/url_builder';
 import { AIAnalyzer } from '../voicecmd/ai_analyzer';
 import { OnlineSearcher } from '../voicecmd/online_searcher';
-import { QAFallback } from '../voicecmd/qa_fallback';
+import { QAFallback, parseQAExplicitTrigger } from '../voicecmd/qa_fallback';
 import { ChatMemoryService } from '../chat/memory';
 import { AIClient } from '../ai/client';
 import { updateDeviceStatusCache } from '../handlers/playlist';
@@ -300,10 +300,19 @@ export class MusicCommandService {
       return source !== 'none';
     };
 
-    // 从 AskMessage 中提取 query
-    const query = this.extractQuery(msg);
+    // 从 AskMessage 中提取 query；句首「AI回答」强制交给问答大模型，并去掉触发词
+    let query = this.extractQuery(msg);
     if (!query || query.trim() === '') {
       return done('none', '空查询', false);
+    }
+    const explicitQaQuery = parseQAExplicitTrigger(query);
+    const explicitQa = explicitQaQuery !== null;
+    if (explicitQa) {
+      if (!explicitQaQuery) {
+        return done('none', '触发词后缺少问题', false);
+      }
+      songloft.log.info(`[MusicCommandService] [QA] Explicit trigger, query="${explicitQaQuery}"`);
+      query = explicitQaQuery;
     }
 
     // 整点续播独立于语音口令开关；新对话仍须立即作废旧任务。
@@ -323,86 +332,90 @@ export class MusicCommandService {
       return done('none', '设备无账号', false);
     }
 
-    // 控制与搜索命令共同匹配，避免控制词截走歌名/歌单名；胜出的控制仍先于 memory 和 AI 执行。
-    songloft.log.info(`[MusicCommandService] [Rule] Matching query="${query}"`);
-    const ruleMatchStart = Date.now();
-    const ruleResult = await this.matchRuleCommand(query);
-    if (options.current?.() === false) return false;
-    const fixedResult = ruleResult && FIXED_CONTROL_COMMAND_TYPES.has(ruleResult.command.type) ? ruleResult : null;
-    if (fixedResult) {
-      songloft.log.info(`[MusicCommandService] [Rule] → Matched fixed control: type=${fixedResult.command.type} keyword="${fixedResult.keyword}" argument="${fixedResult.argument}"`);
-      stages.push({ key: 'rule', label: '固定口令匹配', ms: Date.now() - ruleMatchStart });
+    let aiEnabled = false;
+    if (!explicitQa) {
+      // 控制与搜索命令共同匹配，避免控制词截走歌名/歌单名；胜出的控制仍先于 memory 和 AI 执行。
+      songloft.log.info(`[MusicCommandService] [Rule] Matching query="${query}"`);
+      const ruleMatchStart = Date.now();
+      const ruleResult = await this.matchRuleCommand(query);
       if (options.current?.() === false) return false;
-      const fixedExecStart = Date.now();
-      await this.executeCommand(fixedResult, accountId, msg.device_id, query);
-      stages.push({ key: 'exec', label: '执行', ms: Date.now() - fixedExecStart });
-      return done('rule', `${fixedResult.command.type}${fixedResult.argument ? ' · ' + fixedResult.argument : ''}`, true);
-    }
-
-    let memoryEnabled = false;
-    try {
-      const pluginConfig = await this.configManager.getConfig();
-      memoryEnabled = pluginConfig.voice_memory_enabled;
-      await this.memoryService.setMaxRecords(pluginConfig.voice_memory_max_records);
-      if (options.current?.() === false) return false;
-      if (memoryEnabled) {
-        const memoryStart = Date.now();
-        const memoryHandled = await this.tryHandleMemory(query, accountId, msg.device_id);
-        if (memoryHandled) {
-          stages.push({ key: 'memory', label: '记忆查询', ms: Date.now() - memoryStart });
-          return done('memory', undefined, true);
-        }
-      } else {
-        songloft.log.info('[VoiceMemoryV2] miss reason="disabled"');
+      const fixedResult = ruleResult && FIXED_CONTROL_COMMAND_TYPES.has(ruleResult.command.type) ? ruleResult : null;
+      if (fixedResult) {
+        songloft.log.info(`[MusicCommandService] [Rule] → Matched fixed control: type=${fixedResult.command.type} keyword="${fixedResult.keyword}" argument="${fixedResult.argument}"`);
+        stages.push({ key: 'rule', label: '固定口令匹配', ms: Date.now() - ruleMatchStart });
+        if (options.current?.() === false) return false;
+        const fixedExecStart = Date.now();
+        await this.executeCommand(fixedResult, accountId, msg.device_id, query);
+        stages.push({ key: 'exec', label: '执行', ms: Date.now() - fixedExecStart });
+        return done('rule', `${fixedResult.command.type}${fixedResult.argument ? ' · ' + fixedResult.argument : ''}`, true);
       }
-    } catch (error) {
-      memoryEnabled = false;
-      songloft.log.warn('[VoiceMemoryV2] error fallback stage="config_or_memory" error="' + String(error) + '"');
-    }
 
-    // 歌曲/歌单规则匹配
-    songloft.log.info(`[MusicCommandService] [Rule] Matching search query="${query}"`);
-    const result = ruleResult && SEARCH_COMMAND_TYPES.has(ruleResult.command.type) ? ruleResult : null;
-    if (result) {
-      songloft.log.info(`[MusicCommandService] [Rule] → Matched search: type=${result.command.type} keyword="${result.keyword}" argument="${result.argument}"`);
-      stages.push({ key: 'search', label: '口令匹配', ms: Date.now() - ruleMatchStart });
-
-      // 执行口令
-      const searchExecStart = Date.now();
-      const playedSong = await this.executeCommand(result, accountId, msg.device_id);
-      stages.push({ key: 'exec', label: '执行', ms: Date.now() - searchExecStart });
-      if (memoryEnabled && (result.command.type === 'play_song' || result.command.type === 'play_artist') && playedSong) {
-        this.queueMemorySuccess(query, playedSong);
-      }
-      return done('search', `${result.command.type}${result.argument ? ' · ' + result.argument : ''}`, true);
-    }
-
-    songloft.log.info(`[MusicCommandService] [Rule] No search match found`);
-
-    // AI 兜底（如果启用）。aiResult 提前到方法开头声明：即便判定结果最终没执行，
-    // 也会作为 meta.ai 回填到对话记录，让用户看到「语义判定到底判成了什么」。
-    const aiConfig = await this.configManager.getAIConfig();
-    if (aiConfig.enabled) {
-      songloft.log.info(`[MusicCommandService] [AI] Analyzing query="${query}"`);
-      const aiStart = Date.now();
-      aiResult = await this.aiAnalyzer.analyze(query, aiConfig, options.current, JSON.stringify([accountId, msg.device_id]));
-      stages.push({ key: 'ai', label: '语义判定', ms: Date.now() - aiStart });
-      if (options.current?.() === false) return false;
-      if (aiResult) {
-        songloft.log.info(`[MusicCommandService] [AI] Done: action=${aiResult.action} confidence=${aiResult.confidence} params=${JSON.stringify(aiResult.params)}`);
-        if (aiResult.confidence !== 'low' && aiResult.action !== 'unknown' && aiResult.action !== 'qa') {
-          songloft.log.info(`[MusicCommandService] [AI] → Executing fallback (high confidence, action=${aiResult.action})`);
-          const aiExecStart = Date.now();
-          const playedSong = await this.executeAIResult(aiResult, accountId, msg.device_id);
-          stages.push({ key: 'exec', label: '执行', ms: Date.now() - aiExecStart });
-          if (memoryEnabled && (aiResult.action === 'play_song' || aiResult.action === 'play_artist') && playedSong) {
-            this.queueMemorySuccess(query, playedSong);
+      let memoryEnabled = false;
+      try {
+        const pluginConfig = await this.configManager.getConfig();
+        memoryEnabled = pluginConfig.voice_memory_enabled;
+        await this.memoryService.setMaxRecords(pluginConfig.voice_memory_max_records);
+        if (options.current?.() === false) return false;
+        if (memoryEnabled) {
+          const memoryStart = Date.now();
+          const memoryHandled = await this.tryHandleMemory(query, accountId, msg.device_id);
+          if (memoryHandled) {
+            stages.push({ key: 'memory', label: '记忆查询', ms: Date.now() - memoryStart });
+            return done('memory', undefined, true);
           }
-          return done('ai', `${aiResult.action} · ${playedSong ? '已播放' : '未命中歌曲'}`, true);
+        } else {
+          songloft.log.info('[VoiceMemoryV2] miss reason="disabled"');
         }
-        songloft.log.info(`[MusicCommandService] [AI] → No fallback execution (action=${aiResult.action}, confidence=${aiResult.confidence})`);
-      } else {
-        songloft.log.info(`[MusicCommandService] [AI] → No fallback execution (analyze returned null)`);
+      } catch (error) {
+        memoryEnabled = false;
+        songloft.log.warn('[VoiceMemoryV2] error fallback stage="config_or_memory" error="' + String(error) + '"');
+      }
+
+      // 歌曲/歌单规则匹配
+      songloft.log.info(`[MusicCommandService] [Rule] Matching search query="${query}"`);
+      const result = ruleResult && SEARCH_COMMAND_TYPES.has(ruleResult.command.type) ? ruleResult : null;
+      if (result) {
+        songloft.log.info(`[MusicCommandService] [Rule] → Matched search: type=${result.command.type} keyword="${result.keyword}" argument="${result.argument}"`);
+        stages.push({ key: 'search', label: '口令匹配', ms: Date.now() - ruleMatchStart });
+
+        // 执行口令
+        const searchExecStart = Date.now();
+        const playedSong = await this.executeCommand(result, accountId, msg.device_id);
+        stages.push({ key: 'exec', label: '执行', ms: Date.now() - searchExecStart });
+        if (memoryEnabled && (result.command.type === 'play_song' || result.command.type === 'play_artist') && playedSong) {
+          this.queueMemorySuccess(query, playedSong);
+        }
+        return done('search', `${result.command.type}${result.argument ? ' · ' + result.argument : ''}`, true);
+      }
+
+      songloft.log.info(`[MusicCommandService] [Rule] No search match found`);
+
+      // AI 兜底（如果启用）。aiResult 提前到方法开头声明：即便判定结果最终没执行，
+      // 也会作为 meta.ai 回填到对话记录，让用户看到「语义判定到底判成了什么」。
+      const aiConfig = await this.configManager.getAIConfig();
+      aiEnabled = aiConfig.enabled;
+      if (aiConfig.enabled) {
+        songloft.log.info(`[MusicCommandService] [AI] Analyzing query="${query}"`);
+        const aiStart = Date.now();
+        aiResult = await this.aiAnalyzer.analyze(query, aiConfig, options.current, JSON.stringify([accountId, msg.device_id]));
+        stages.push({ key: 'ai', label: '语义判定', ms: Date.now() - aiStart });
+        if (options.current?.() === false) return false;
+        if (aiResult) {
+          songloft.log.info(`[MusicCommandService] [AI] Done: action=${aiResult.action} confidence=${aiResult.confidence} params=${JSON.stringify(aiResult.params)}`);
+          if (aiResult.confidence !== 'low' && aiResult.action !== 'unknown' && aiResult.action !== 'qa' && aiResult.action !== 'device_control') {
+            songloft.log.info(`[MusicCommandService] [AI] → Executing fallback (high confidence, action=${aiResult.action})`);
+            const aiExecStart = Date.now();
+            const playedSong = await this.executeAIResult(aiResult, accountId, msg.device_id);
+            stages.push({ key: 'exec', label: '执行', ms: Date.now() - aiExecStart });
+            if (memoryEnabled && (aiResult.action === 'play_song' || aiResult.action === 'play_artist') && playedSong) {
+              this.queueMemorySuccess(query, playedSong);
+            }
+            return done('ai', `${aiResult.action} · ${playedSong ? '已播放' : '未命中歌曲'}`, true);
+          }
+          songloft.log.info(`[MusicCommandService] [AI] → No fallback execution (action=${aiResult.action}, confidence=${aiResult.confidence})`);
+        } else {
+          songloft.log.info(`[MusicCommandService] [AI] → No fallback execution (analyze returned null)`);
+        }
       }
     }
 
@@ -417,7 +430,7 @@ export class MusicCommandService {
     // While QA takes over the speaker is announcing TTS: suspend external resume detection so the progress-less status=1 cannot be mistaken for a resume and trigger auto-advance; release on completion (including throw).
     pm?.suppressExternalResume();
     const qa = await this.qaFallback
-      .handle({ msg, query, accountId, aiResult, aiEnabled: aiConfig.enabled })
+      .handle({ msg, query, accountId, aiResult, aiEnabled, forceLlm: explicitQa })
       .finally(() => pm?.releaseExternalResume());
     if (qa.elapsed?.native_ms !== undefined) {
       stages.push({ key: 'native', label: '小爱原生回答', ms: qa.elapsed.native_ms });
@@ -676,13 +689,15 @@ export class MusicCommandService {
       const aiResult = await this.aiAnalyzer.analyze(q, aiConfig);
       songloft.log.info(`[MusicCommandService] [Test] AI analyze done in ${Date.now() - aiStart}ms → ${aiResult ? `action=${aiResult.action} confidence=${aiResult.confidence}` : 'null'}`);
       // 问答类指令：口令测试只做诊断，不实际打断音箱/调用问答模型（可在设置页用「问答测试」验证）
-      if (aiResult && aiResult.confidence !== 'low' && aiResult.action === 'qa') {
+      if (aiResult && aiResult.confidence !== 'low' && (aiResult.action === 'qa' || aiResult.action === 'device_control')) {
         return {
           matched: false,
           source: 'ai',
           ai: { action: aiResult.action, confidence: aiResult.confidence, params: aiResult.params },
           executed: false,
-          note: '问答类指令：由问答接管流程处理（不打断音箱，可在「语音」页用问答测试验证）',
+          note: aiResult.action === 'device_control'
+            ? '设备控制类指令：交回小爱原生处理'
+            : '问答类指令：由问答接管流程处理（不打断音箱，可在「语音」页用问答测试验证）',
         };
       }
       if (aiResult && aiResult.confidence !== 'low' && aiResult.action !== 'unknown') {

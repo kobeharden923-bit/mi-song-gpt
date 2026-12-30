@@ -409,6 +409,9 @@ export function registerConfigHandlers(
         if (typeof newQA.native_answer_wait_sec === 'number') {
           qaConfig.native_answer_wait_sec = Math.max(0, Math.min(10, newQA.native_answer_wait_sec));
         }
+        if (typeof newQA.force_llm_answer === 'boolean') {
+          qaConfig.force_llm_answer = newQA.force_llm_answer;
+        }
         if (typeof newQA.web_search_enabled === 'boolean') {
           qaConfig.web_search_enabled = newQA.web_search_enabled;
         }
