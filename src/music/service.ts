@@ -410,7 +410,11 @@ export class MusicCommandService {
             if (memoryEnabled && (aiResult.action === 'play_song' || aiResult.action === 'play_artist') && playedSong) {
               this.queueMemorySuccess(query, playedSong);
             }
-            return done('ai', `${aiResult.action} · ${playedSong ? '已播放' : '未命中歌曲'}`, true);
+            const isPlayAction = aiResult.action === 'play_song' || aiResult.action === 'play_artist';
+            const aiDetail = isPlayAction && !playedSong
+              ? `${aiResult.action} · 未命中歌曲，保留小爱原生播放`
+              : `${aiResult.action} · ${playedSong ? '已播放' : '未命中歌曲'}`;
+            return done('ai', aiDetail, !isPlayAction || playedSong !== null);
           }
           songloft.log.info(`[MusicCommandService] [AI] → No fallback execution (action=${aiResult.action}, confidence=${aiResult.confidence})`);
         } else {
@@ -1319,15 +1323,10 @@ export class MusicCommandService {
       return null;
     }
 
-    // 立即停止定时器和重置状态，防止后续异步操作期间旧定时器触发
+    // 立即停止定时器和重置状态，防止后续异步操作期间旧定时器触发。
+    // 先不打断小爱原生播放：等本地/外部搜索真正找到可播放源后，playURL 内部会 pre-stop 替换；
+    // 如果两路搜索都失败，则保留小爱原生播放/试听，不能先把小爱停掉导致两边都没声音。
     pm.prepareForNewPlayback();
-
-    // 打断音箱当前播报（停止播放），不在此处播放 TTS 提示
-    try {
-      await this.minaService.stopPlay(accountId, deviceId);
-    } catch (e) {
-      songloft.log.warn('[MusicCommandService] Failed to interrupt broadcast: ' + String(e));
-    }
 
     const config = await this.configManager.getConfig();
     const hint = this.buildExternalSearchHint(songName, artist);
@@ -1379,8 +1378,8 @@ export class MusicCommandService {
       return playedSong;
     }
 
-    songloft.log.warn(`[MusicCommandService] Song not found or failed to play: ${songName}`);
-    await this.minaService.textToSpeech(accountId, deviceId, `未找到歌曲：${songName}`);
+    // 本地和外部搜索都失败：保留小爱原生播放，不播「未找到歌曲」覆盖它。
+    songloft.log.warn(`[MusicCommandService] Song not found or failed to play: ${songName}; keep XiaoAI native playback`);
     return null;
   }
 
